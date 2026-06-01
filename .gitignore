@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+.venv*/
+venv/
+env/
+dist/
+build/
+.pytest_cache/
+
+# Environment — never commit API keys
+.env
+.env.*
+!ui/.env.example
+
+# Models & Weights
+models/
+*.gguf
+*.safetensors
+*.bin
+
+# Data
+data/raw/
+data/processed/
+data/vectorstore/
+*.csv
+
+# UI (also has its own .gitignore)
+ui/node_modules/
+ui/dist/
+ui/.next/
+ui/.output/
+
+# Editor & OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
