@@ -1,4 +1,5 @@
 # EgyptianSavoryScout — Egyptian Food Finder
+🚧 Note: This is still V1 of the project. I am actively trying to modify and improve the training data and architecture for the best use case!
 
 AI-powered Egyptian restaurant recommender. Ask anything, get the best match from 1,000+ real spots across Cairo, Alexandria, Giza, Hurghada, Sharm El Sheikh, and beyond.
 
@@ -81,13 +82,15 @@ VITE_API_URL=http://localhost:8000
 User query
     │
     ▼
-MLRanker (TF-IDF, vocab=1000)
+MLRanker (When a user types a query, it would be too slow and expensive to feed all 1,000 Egyptian restaurants into the LLM.
+           So, the ML Ranker goes first. It uses math (TF-IDF and Cosine Similarity) to quickly scan all 1,000 restaurants.)
+
   • Hard city filter  ← detects "cairo", "downtown", "alex", "sharm"…
   • Ranks matching restaurants by cosine similarity + 10% rating blend
   • Returns top 5 deduplicated candidates
     │
     ▼
-Local Fine-tuned Model (transformers)
+Local Fine-tuned Model (QWEN 3.5 1.5B PARAMTERS)
   • System prompt with candidate names, cuisine, location, rating
   • Outputs: "Recommended Restaurant: [Name]\n[2-3 sentence explanation]"
     │
@@ -166,13 +169,6 @@ The restaurant database is stored in `data/restaurants/restaurants.json`. It con
 
 ## Performance
 
-| Component | Time |
-|---|---|
-| ML Ranker (city filter + TF-IDF) | ~15ms |
-| Local model (first load) | 60–90s (loads weights from disk) |
-| Local model (subsequent queries) | 20–60s on CPU |
-| **Total (warm)** | **~30–60s on CPU** |
-
 > For faster inference, a GPU or quantized GGUF model via `llama.cpp` is recommended. The current pipeline uses `transformers` on CPU without `torch.compile` (disabled to avoid initial compilation overhead).
 
 ---
@@ -203,17 +199,6 @@ npm run dev
 **Wrong city results**
 - Make sure the city name appears clearly in your query, e.g. `"koshary in cairo"` not just `"koshary"`
 - Supported aliases listed in the City/Geography table above
-
-**Frontend shows mock data**
-- Check `VITE_API_URL=http://localhost:8000` is set in `ui/.env`
-- Restart the dev server after editing `.env`
-
-**Port conflict**
-```powershell
-# Backend on different port
-uvicorn api:app --reload --port 8001
-# then update ui/.env → VITE_API_URL=http://localhost:8001
-```
 
 ---
 
