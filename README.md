@@ -1,4 +1,4 @@
-# 🍽️ Akl Masr — Egyptian Food Finder
+# EgyptianSavoryScout — Egyptian Food Finder
 
 AI-powered Egyptian restaurant recommender. Ask anything, get the best match from 1,000+ real spots across Cairo, Alexandria, Giza, Hurghada, Sharm El Sheikh, and beyond.
 
@@ -7,7 +7,7 @@ AI-powered Egyptian restaurant recommender. Ask anything, get the best match fro
 ## Project Structure
 
 ```
-edf/
+ESS/
 ├── api.py                  # FastAPI server (POST /recommend)
 ├── config.py               # Paths, env keys, defaults
 ├── pyproject.toml          # Project config / uv
