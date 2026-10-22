@@ -62,7 +62,7 @@ async function mockRecommend(query: string): Promise<RecommendResponse> {
   return {
     query,
     ml_ranked: ranked.slice(0, 5),
-    phi_recommendation: `I'd send you to ${top.name}. It fits "${query}" well — ${top.cuisine?.toLowerCase()} done the local way.`,
+    mistral_recommendation: `I'd send you to ${top.name}. It fits "${query}" well — ${top.cuisine?.toLowerCase()} done the local way.`,
     groq_recommendation: `Try ${top.name}. ${top.description}`,
     final_recommendation: final,
     confidence: "medium",

@@ -1,5 +1,5 @@
-// Types match the Python backend's MultiModalEnsemble.recommend() response.
-// See: src/ensemble.py -> recommend(query) in the edf project.
+// Types match the Python backend's SingleModelRecommender.recommend() response.
+// See: src/ensemble.py -> recommend(query).
 
 export type Restaurant = {
   // Required (always returned by backend)
@@ -23,7 +23,7 @@ export type Confidence = "high" | "medium" | "low";
 export type RecommendResponse = {
   query: string;
   ml_ranked: Restaurant[];
-  phi_recommendation: string | null;
+  mistral_recommendation: string | null;
   groq_recommendation: string | null;
   final_recommendation: string;
   confidence: Confidence;
