@@ -32,6 +32,8 @@ models/
 data/raw/
 data/processed/
 data/vectorstore/
+data/sft/
+data/restaurants/osm_restaurants.json
 *.csv
 
 # UI (also has its own .gitignore)
