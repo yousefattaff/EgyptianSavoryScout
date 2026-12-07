@@ -168,6 +168,7 @@ CITY_ALIASES: dict[str, list[str]] = {
 QUERY_EXPANSIONS: tuple[tuple[str, str], ...] = (
     ("koshari", "koshary"),
     ("كشري", "koshary"),
+    ("wust el balad", "downtown"),
     ("طعميه", "falafel taameya egyptian street food"),
     ("فلافل", "falafel egyptian street food"),
     ("taameya", "falafel egyptian street food"),
@@ -195,6 +196,81 @@ QUERY_EXPANSIONS: tuple[tuple[str, str], ...] = (
     ("مصري", "egyptian cuisine"),
 )
 
+CUISINE_INTENT_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("koshary", ("koshary", "koshari", "كشري")),
+    ("koshari", ("koshary", "koshari", "كشري")),
+    ("كشري", ("koshary", "koshari", "كشري")),
+    ("seafood", ("seafood", "fish", "سمك")),
+    ("fish", ("seafood", "fish", "سمك")),
+    ("سمك", ("seafood", "fish", "سمك")),
+    ("سي فود", ("seafood", "fish", "سمك")),
+    ("ماكولات بحريه", ("seafood", "fish", "سمك")),
+    ("shawarma", ("shawarma", "shawerma")),
+    ("shawerma", ("shawarma", "shawerma")),
+    ("شاورما", ("shawarma", "shawerma")),
+    ("grill", ("grill", "kebab", "kofta", "bbq")),
+    ("bbq", ("grill", "kebab", "kofta", "bbq")),
+    ("kebab", ("grill", "kebab", "kofta", "bbq")),
+    ("kofta", ("grill", "kebab", "kofta", "bbq")),
+    ("مشويات", ("grill", "kebab", "kofta", "bbq")),
+    ("كباب", ("grill", "kebab", "kofta", "bbq")),
+    ("كفته", ("grill", "kebab", "kofta", "bbq")),
+    ("falafel", ("falafel", "taameya", "ful", "street food")),
+    ("taameya", ("falafel", "taameya", "ful", "street food")),
+    ("ta'ameya", ("falafel", "taameya", "ful", "street food")),
+    ("foul", ("falafel", "taameya", "ful", "street food")),
+    ("street food", ("falafel", "taameya", "ful", "street food")),
+    ("فول", ("falafel", "taameya", "ful", "street food")),
+    ("طعميه", ("falafel", "taameya", "ful", "street food")),
+    ("فلافل", ("falafel", "taameya", "ful", "street food")),
+    ("egyptian", ("egyptian",)),
+    ("مصري", ("egyptian",)),
+    ("cafe", ("cafe", "coffee")),
+    ("coffee", ("cafe", "coffee")),
+    ("قهوه", ("cafe", "coffee")),
+    ("كافيه", ("cafe", "coffee")),
+    ("bakery", ("bakery", "pastry")),
+    ("pastry", ("bakery", "pastry")),
+    ("مخبز", ("bakery", "pastry")),
+    ("مخبوزات", ("bakery", "pastry")),
+    ("pizza", ("pizza",)),
+    ("بيتزا", ("pizza",)),
+    ("burgers", ("burger", "burgers")),
+    ("burger", ("burger", "burgers")),
+    ("برجر", ("burger", "burgers")),
+    ("italian", ("italian", "pasta")),
+    ("pasta", ("italian", "pasta")),
+    ("asian", ("asian", "sushi", "chinese", "japanese", "thai")),
+    ("sushi", ("asian", "sushi", "chinese", "japanese", "thai")),
+    ("chinese", ("asian", "sushi", "chinese", "japanese", "thai")),
+    ("japanese", ("asian", "sushi", "chinese", "japanese", "thai")),
+    ("thai", ("asian", "sushi", "chinese", "japanese", "thai")),
+    ("سوشي", ("asian", "sushi", "chinese", "japanese", "thai")),
+    ("lebanese", ("lebanese", "levantine", "syrian")),
+    ("levantine", ("lebanese", "levantine", "syrian")),
+    ("syrian", ("lebanese", "levantine", "syrian")),
+    ("شامي", ("lebanese", "levantine", "syrian")),
+    ("سوري", ("lebanese", "levantine", "syrian")),
+    ("indian", ("indian",)),
+    ("mexican", ("mexican",)),
+    ("steakhouse", ("steak", "steakhouse")),
+    ("steak", ("steak", "steakhouse")),
+    ("fried chicken", ("fried chicken", "chicken")),
+    ("sandwiches", ("sandwich",)),
+    ("sandwich", ("sandwich",)),
+    ("dessert", ("dessert", "ice cream")),
+    ("ice cream", ("dessert", "ice cream")),
+    ("حلويات", ("dessert", "ice cream")),
+    ("american", ("american", "diner")),
+    ("diner", ("american", "diner")),
+    ("mediterranean", ("mediterranean",)),
+    ("european", ("european",)),
+    ("international", ("international",)),
+    ("fine dining", ("fine dining",)),
+    ("casual dining", ("casual dining",)),
+    ("latin american", ("latin american",)),
+)
+
 _ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
 
 
@@ -208,6 +284,20 @@ def _fold_arabic(value: str) -> str:
         .replace("ى", "ي")
         .replace("ة", "ه")
     )
+
+
+def _detect_cuisine_intents(query: str) -> set[str]:
+    """Return canonical food-intent tokens mentioned in English, Arabic, or Franco-Arab."""
+    folded = _fold_arabic(query.lower())
+    intents: set[str] = set()
+    for trigger, expansions in CUISINE_INTENT_MAP:
+        if _ARABIC_RE.search(trigger):
+            matched = trigger in folded
+        else:
+            matched = re.search(rf"\b{re.escape(trigger)}\b", folded) is not None
+        if matched:
+            intents.update(expansions)
+    return intents
 
 
 def _expand_query(query: str) -> str:
@@ -328,15 +418,39 @@ def _metadata_tiebreaker(rest: dict) -> float:
     return bonus
 
 
+def _cuisine_blob(rest: dict) -> str:
+    """Lowercase cuisine + name + description text used for intent matching."""
+    return f"{rest.get('cuisine', '')} {rest.get('name', '')} {rest.get('description', '')}".lower()
+
+
+def _score_candidate(rest: dict, sim: float, blob: str, intents: set[str]) -> float:
+    """Compute bounded [0.0, 1.0] relevance score blending TF-IDF, cuisine intent, and metadata."""
+    rating = _optional_rating(rest.get("rating"))
+    if intents:
+        cuisine_hit = 1.0 if any(tok in blob for tok in intents) else 0.0
+        if rating is not None:
+            raw = sim * 0.45 + cuisine_hit * 0.45 + (rating / 5.0) * 0.10
+        else:
+            raw = sim * 0.50 + cuisine_hit * 0.45 + _metadata_tiebreaker(rest)
+    elif rating is not None:
+        raw = sim * 0.90 + (rating / 5.0) * 0.10
+    else:
+        raw = sim * 0.95 + _metadata_tiebreaker(rest)
+    return min(1.0, max(0.0, raw))
+
+
 def _restaurant_to_text(rest: dict) -> str:
-    """Build weighted text representation for TF-IDF vectorization."""
+    """Build weighted text representation prioritizing cuisine and name over city repetition."""
     name = rest.get("name", "")
     cuisine = rest.get("cuisine", "")
     city = rest.get("city", "")
     area = rest.get("area", "")
     location = rest.get("location", "")
     desc = rest.get("description", "")
-    return f"{name} {cuisine} {cuisine} {city} {city} {city} {area} {area} {area} {location} {desc}"
+    return (
+        f"{name} {name} {cuisine} {cuisine} {cuisine} {cuisine} "
+        f"{city} {area} {area} {location} {desc}"
+    )
 
 
 class MLRanker:
@@ -359,6 +473,7 @@ class MLRanker:
         self.restaurant_vectors = None
         self.city_names: list[str] = []
         self._city_index: dict[str, list[int]] = {}
+        self._cuisine_blobs: list[str] = []
         if restaurants is not None:
             self._fit_restaurants(restaurants)
         else:
@@ -369,6 +484,7 @@ class MLRanker:
         self.restaurants = list(restaurants)
         self._city_index = {}
         self.city_names = []
+        self._cuisine_blobs = []
         if not self.restaurants:
             self.restaurant_vectors = None
             logger.warning("No restaurants loaded")
@@ -377,6 +493,7 @@ class MLRanker:
         texts = []
         for idx, rest in enumerate(self.restaurants):
             texts.append(_restaurant_to_text(rest))
+            self._cuisine_blobs.append(_cuisine_blob(rest))
             canon_city = (rest.get("city") or "").strip().lower()
             if canon_city:
                 self._city_index.setdefault(canon_city, []).append(idx)
@@ -444,6 +561,7 @@ class MLRanker:
                 else None
             )
             expanded_query = _expand_query(query)
+            intents = _detect_cuisine_intents(query)
             query_vector = self.vectorizer.transform([expanded_query])
 
             if using_corpus and target_city:
@@ -457,21 +575,21 @@ class MLRanker:
                     rest = self.restaurants[corp_idx]
                     rest_copy = rest.copy()
                     sim = float(similarities[pos])
-                    rating = _optional_rating(rest.get("rating"))
-                    if rating is not None:
-                        rest_copy["relevance_score"] = sim * 0.9 + (rating / 5.0) * 0.1
-                    else:
-                        rest_copy["relevance_score"] = sim * 0.95 + _metadata_tiebreaker(rest)
+                    rest_copy["relevance_score"] = _score_candidate(
+                        rest, sim, self._cuisine_blobs[corp_idx], intents
+                    )
                     scored.append(rest_copy)
                 scored.sort(key=lambda x: x["relevance_score"], reverse=True)
                 return scored
 
             if using_corpus:
                 candidate_vectors = self.restaurant_vectors
+                blobs = self._cuisine_blobs
             else:
                 candidate_vectors = self.vectorizer.transform(
                     [_restaurant_to_text(rest) for rest in target_list]
                 )
+                blobs = [_cuisine_blob(rest) for rest in target_list]
 
             similarities = cosine_similarity(query_vector, candidate_vectors)[0]
             scored = []
@@ -483,11 +601,7 @@ class MLRanker:
 
                 rest_copy = rest.copy()
                 sim = float(similarities[i]) if i < len(similarities) else 0.0
-                rating = _optional_rating(rest.get("rating"))
-                if rating is not None:
-                    rest_copy["relevance_score"] = sim * 0.9 + (rating / 5.0) * 0.1
-                else:
-                    rest_copy["relevance_score"] = sim * 0.95 + _metadata_tiebreaker(rest)
+                rest_copy["relevance_score"] = _score_candidate(rest, sim, blobs[i], intents)
                 scored.append(rest_copy)
 
             scored.sort(key=lambda x: x["relevance_score"], reverse=True)

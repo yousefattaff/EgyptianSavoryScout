@@ -19,8 +19,11 @@ def test_empty_query_returns_low_confidence() -> None:
 
 def test_zero_candidate_city_skips_llm_and_lists_covered_cities() -> None:
     recommender = SingleModelRecommender(MLRanker())
-    with patch("src.ensemble.chat_local") as mock_chat:
-        res = recommender.recommend("seafood in luxor")
+    with (
+        patch.object(recommender.ranker, "rank", return_value=[]),
+        patch("src.ensemble.chat_local") as mock_chat,
+    ):
+        res = recommender.recommend("seafood in atlantis")
 
     mock_chat.assert_not_called()
     assert res["ml_ranked"] == []
@@ -28,18 +31,35 @@ def test_zero_candidate_city_skips_llm_and_lists_covered_cities() -> None:
     assert res["explanation_source"] == "none"
     assert res["error"] is None
     assert "Cairo" in res["final_recommendation"]
-    assert "Alexandria" in res["final_recommendation"]
 
 
-def test_missing_local_model_triggers_ranker_fallback() -> None:
+def test_rating_free_fallback_never_invents_fake_rating() -> None:
     recommender = SingleModelRecommender(MLRanker())
-    res = recommender.recommend("best koshary in downtown cairo")
+    res = recommender.recommend("seafood in luxor")
     assert len(res["ml_ranked"]) == 5
-    assert all(r["city"] == "Cairo" for r in res["ml_ranked"])
+    assert all(r["city"] == "Luxor" for r in res["ml_ranked"])
     assert res["explanation_source"] == "ranker_fallback"
     assert res["confidence"] == "medium"
     assert res["error"] is None
-    assert res["ml_ranked"][0]["name"] in res["final_recommendation"]
+    assert "/5" not in res["final_recommendation"]
+    assert "N/A" not in res["final_recommendation"]
+
+
+def test_context_omits_rating_when_none() -> None:
+    recommender = SingleModelRecommender(MLRanker())
+    ctx = recommender.format_restaurants_context(
+        [
+            {
+                "name": "Sea Bride",
+                "cuisine": "Seafood",
+                "location": "Mashraba, Dahab",
+                "description": "Sea Bride — Seafood in Mashraba, Dahab.",
+            }
+        ]
+    )
+    assert "Sea Bride" in ctx
+    assert "/5" not in ctx
+    assert "Rating:" not in ctx
 
 
 def test_mocked_local_llm_promotes_match_and_preserves_other_branches() -> None:
@@ -51,7 +71,6 @@ def test_mocked_local_llm_promotes_match_and_preserves_other_branches() -> None:
             "city": "Cairo",
             "area": "Nasr City",
             "location": "Nasr City, Cairo",
-            "rating": 3.0,
             "description": "Indian food in Nasr City.",
         },
         {
@@ -61,7 +80,6 @@ def test_mocked_local_llm_promotes_match_and_preserves_other_branches() -> None:
             "city": "Cairo",
             "area": "Zamalek",
             "location": "Zamalek, Cairo",
-            "rating": 3.1,
             "description": "Indian dining in Zamalek.",
         },
         {
@@ -71,7 +89,6 @@ def test_mocked_local_llm_promotes_match_and_preserves_other_branches() -> None:
             "city": "Cairo",
             "area": "Downtown",
             "location": "Downtown, Cairo",
-            "rating": 3.2,
             "description": "Classic Cairo koshary.",
         },
     ]
@@ -79,7 +96,7 @@ def test_mocked_local_llm_promotes_match_and_preserves_other_branches() -> None:
 
     llm_output = (
         "Recommended Restaurant: Abou Tarek\n"
-        "Abou Tarek in Downtown Cairo is the classic pick for authentic koshary."
+        "Abou Tarek in Downtown Cairo is a strong pick for classic koshary."
     )
     with patch("src.ensemble.chat_local", return_value=llm_output):
         res = recommender.recommend("best food in cairo")

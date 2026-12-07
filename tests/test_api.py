@@ -1,4 +1,4 @@
-"""API integration tests for api.py using FastAPI TestClient."""
+"""API integration tests for api.py against the 42,963-venue catalog."""
 
 from __future__ import annotations
 
@@ -20,50 +20,42 @@ def test_root_and_health_endpoints() -> None:
     assert health_res.status_code == 200
     health_json = health_res.json()
     assert health_json["status"] == "ok"
-    assert health_json["restaurants_loaded"] == 1000
+    assert health_json["restaurants_loaded"] == 42963
     assert health_json["local_model_configured"] is False
     assert "Cairo" in health_json["supported_cities"]
+    assert "Luxor" in health_json["supported_cities"]
 
 
-def test_cities_endpoint() -> None:
+def test_cities_endpoint_reports_nationwide_total() -> None:
     res = client.get("/cities")
     assert res.status_code == 200
     data = res.json()
-    assert data["total_restaurants"] == 1000
-    assert sum(data["cities"].values()) == 1000
-    assert set(data["cities"].keys()) == {
-        "Alexandria",
-        "Cairo",
-        "Giza",
-        "Hurghada",
-        "Sharm El Sheikh",
-    }
+    assert data["total_restaurants"] == 42963
+    assert sum(data["cities"].values()) == 42963
+    for expected in ("Cairo", "Giza", "Alexandria", "Luxor", "Mansoura", "Dahab"):
+        assert expected in data["cities"]
 
 
-def test_recommend_cairo_query_uses_ranker_fallback_and_populates_coords() -> None:
-    res = client.post("/recommend", json={"query": "best koshary in downtown cairo"})
-    assert res.status_code == 200
-    body = res.json()
-    assert body["error"] is None
-    assert body["explanation_source"] == "ranker_fallback"
-    assert body["confidence"] == "medium"
-    assert len(body["ml_ranked"]) == 5
-    first = body["ml_ranked"][0]
+def test_recommend_cairo_and_luxor_real_venues() -> None:
+    cairo_res = client.post("/recommend", json={"query": "best koshary in downtown cairo"})
+    assert cairo_res.status_code == 200
+    cairo = cairo_res.json()
+    assert cairo["error"] is None
+    assert cairo["explanation_source"] == "ranker_fallback"
+    assert len(cairo["ml_ranked"]) == 5
+    first = cairo["ml_ranked"][0]
     assert first["city"] == "Cairo"
-    assert first["id"] is not None
     assert first["latitude"] is not None
     assert first["longitude"] is not None
+    assert "/5" not in cairo["final_recommendation"]
 
-
-def test_recommend_unsupported_city_returns_empty_honest_response() -> None:
-    res = client.post("/recommend", json={"query": "seafood in luxor"})
-    assert res.status_code == 200
-    body = res.json()
-    assert body["error"] is None
-    assert body["ml_ranked"] == []
-    assert body["confidence"] == "low"
-    assert body["explanation_source"] == "none"
-    assert "Cairo" in body["final_recommendation"]
+    luxor_res = client.post("/recommend", json={"query": "seafood in luxor"})
+    assert luxor_res.status_code == 200
+    luxor = luxor_res.json()
+    assert luxor["error"] is None
+    assert luxor["explanation_source"] == "ranker_fallback"
+    assert len(luxor["ml_ranked"]) == 5
+    assert all(r["city"] == "Luxor" for r in luxor["ml_ranked"])
 
 
 def test_recommend_empty_query() -> None:

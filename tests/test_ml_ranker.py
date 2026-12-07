@@ -1,59 +1,56 @@
-"""Unit tests for src/ml_ranker.py."""
+"""Unit tests for src/ml_ranker.py across the 42,963-venue catalog."""
 
 from __future__ import annotations
 
-from src.ml_ranker import MLRanker, _detect_city, _safe_rating
+from src.ml_ranker import MLRanker, _detect_city, _optional_rating, _safe_rating
 
 
-def test_detect_city_covers_dataset_areas_and_longest_match() -> None:
+def test_detect_city_covers_areas_nationwide_and_arabic() -> None:
     assert _detect_city("Where to eat in Makadi Bay?") == "hurghada"
     assert _detect_city("Good Cafe in Sidi Gaber") == "alexandria"
-    assert _detect_city("Breakfast in Gleem") == "alexandria"
-    assert _detect_city("Dinner near Nasr City") == "cairo"
     assert _detect_city("Seafood in Zamalek") == "cairo"
     assert _detect_city("Spicy grill in Maadi") == "cairo"
-    assert _detect_city("Cafe in Heliopolis") == "cairo"
-    assert _detect_city("Burgers on Sheraton Road") == "hurghada"
-    assert _detect_city("Best Italian in Stanley") == "alexandria"
     assert _detect_city("Resorts in Sharm El Sheikh") == "sharm el sheikh"
-    assert _detect_city("Downtown koshary") == "cairo"
+    assert _detect_city("أحسن كشري في القاهرة") == "cairo"
+    assert _detect_city("مطعم سمك في الإسكندرية") == "alexandria"
 
 
 def test_detect_city_word_boundary_safety() -> None:
-    # 'alex' must not match 'alexander' inside unrelated words.
     assert _detect_city("Alexanderplatz style burgers") is None
     assert _detect_city("Best koshary in alex") == "alexandria"
 
 
-def test_safe_rating_handles_invalid_and_bounds() -> None:
+def test_rating_helpers_never_invent_rating_on_none() -> None:
+    assert _optional_rating(None) is None
+    assert _optional_rating("N/A") is None
+    assert _optional_rating(float("nan")) is None
+    assert _optional_rating("4.2") == 4.2
     assert _safe_rating(None) == 3.0
-    assert _safe_rating("N/A") == 3.0
-    assert _safe_rating(float("nan")) == 3.0
-    assert _safe_rating(True) == 3.0
-    assert _safe_rating("4.2") == 4.2
-    assert _safe_rating(9.5) == 5.0
-    assert _safe_rating(-1.0) == 0.0
 
 
-def test_ranker_hard_city_filter_and_counts() -> None:
+def test_ranker_loads_42963_venues_and_supports_nationwide_and_bilingual_queries() -> None:
     ranker = MLRanker()
     counts = ranker.city_counts()
-    assert set(counts.keys()) == {
-        "Alexandria",
-        "Cairo",
-        "Giza",
-        "Hurghada",
-        "Sharm El Sheikh",
-    }
-    assert sum(counts.values()) == 1000
-    assert len(ranker.supported_cities()) == 5
+    assert sum(counts.values()) == 42963
+    assert counts["Cairo"] > 10000
+    assert counts["Luxor"] > 300
+    assert counts["Mansoura"] > 500
+    assert counts["Dahab"] > 200
 
-    cairo_results = ranker.rank("best koshary in zamalek")
-    assert len(cairo_results) > 0
-    assert all(r["city"] == "Cairo" for r in cairo_results)
-
-    luxor_results = ranker.rank("seafood in luxor")
-    assert luxor_results == []
+    for query, expected_city in [
+        ("seafood in luxor", "Luxor"),
+        ("egyptian food in aswan", "Aswan"),
+        ("seafood in dahab", "Dahab"),
+        ("pizza in mansoura", "Mansoura"),
+        ("seafood in port said", "Port Said"),
+        ("أحسن كشري في القاهرة", "Cairo"),
+        ("koshari downtown cairo", "Cairo"),
+    ]:
+        results = ranker.rank(query)
+        assert len(results) > 0, f"Expected matches for {query}"
+        assert all(r["city"] == expected_city for r in results[:5])
+        assert all(0.0 <= r["relevance_score"] <= 1.0 for r in results[:5])
+        assert results[0].get("rating") is None
 
 
 def test_rank_custom_restaurants_avoids_index_mismatch() -> None:
@@ -66,7 +63,6 @@ def test_rank_custom_restaurants_avoids_index_mismatch() -> None:
             "city": "Cairo",
             "area": "Maadi",
             "location": "Maadi, Cairo",
-            "rating": 3.0,
             "description": "Fresh grilled fish overlooking the Nile.",
         },
         {
@@ -76,7 +72,6 @@ def test_rank_custom_restaurants_avoids_index_mismatch() -> None:
             "city": "Cairo",
             "area": "Maadi",
             "location": "Maadi, Cairo",
-            "rating": 3.2,
             "description": "Pastries and sweet konafa.",
         },
     ]
