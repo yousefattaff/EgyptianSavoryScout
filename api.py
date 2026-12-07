@@ -65,11 +65,13 @@ class RecommendResponse(BaseModel):
 @app.get("/health")
 async def health_check() -> dict[str, object]:
     """Health check endpoint with dataset and optional local model status."""
+    supported = recommender.ranker.supported_cities()
     return {
         "status": "ok",
         "service": "Savory Scout API",
         "restaurants_loaded": len(recommender.restaurants),
-        "supported_cities": recommender.ranker.supported_cities(),
+        "supported_cities_count": len(supported),
+        "supported_cities": supported,
         "local_model_configured": is_local_model_configured(),
     }
 

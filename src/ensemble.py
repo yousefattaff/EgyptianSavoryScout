@@ -1,19 +1,18 @@
 """src/ensemble.py - Recommender pipeline for Savory Scout.
 
 Pipeline:
-Query -> City-Aware TF-IDF Ranker -> Fine-tuned Local Model (or Deterministic Fallback)
+Query -> Bilingual City-Aware TF-IDF Ranker -> Optional Fine-tuned Local LLM (or Grounded Fallback)
 """
 
 from __future__ import annotations
 
-import json
 import re
 
 from loguru import logger
 
-from config import cfg
+from config import cfg, load_restaurant_catalog
 from src.llm import LocalModelUnavailableError, chat_local
-from src.ml_ranker import MLRanker, _detect_city, _safe_rating
+from src.ml_ranker import MLRanker, _detect_city, _optional_rating
 
 
 class SingleModelRecommender:
@@ -25,15 +24,14 @@ class SingleModelRecommender:
         logger.info(f"Initialized recommender with {len(self.restaurants)} restaurants")
 
     def load_restaurants(self) -> list[dict]:
-        """Load restaurant data from JSON with UTF-8 encoding."""
-        restaurants_file = cfg.paths.restaurants_data
+        """Load restaurant data from configured `.json` or `.json.gz` catalog."""
+        restaurants_file = cfg.paths.resolve_restaurants_path()
         if not restaurants_file.exists():
             logger.warning(f"Restaurant data not found at {restaurants_file}")
             return []
 
         try:
-            data = json.loads(restaurants_file.read_text(encoding="utf-8"))
-            restaurants = data if isinstance(data, list) else data.get("restaurants", [])
+            restaurants = load_restaurant_catalog(restaurants_file)
             logger.info(f"Loaded {len(restaurants)} restaurants")
             return restaurants
         except Exception as e:
@@ -41,17 +39,28 @@ class SingleModelRecommender:
             return []
 
     def format_restaurants_context(self, restaurants: list[dict], limit: int = 5) -> str:
-        """Format candidate restaurant rows for local LLM prompt context."""
+        """Format candidate rows for LLM context without inventing ratings when absent."""
         if not restaurants:
             return "No restaurants available."
 
         lines = ["Candidate Restaurants to Choose From:"]
         for rest in restaurants[:limit]:
-            rating = rest.get("rating", "N/A")
-            cuisine = rest.get("cuisine", "N/A")
-            location = rest.get("location", "N/A")
             name = rest.get("name", "Unknown")
-            lines.append(f"- {name}: {cuisine} cuisine, Location: {location}, Rating: {rating}/5")
+            cuisine = rest.get("cuisine") or "Restaurant"
+            location = (
+                rest.get("location")
+                or ", ".join(p for p in [rest.get("area"), rest.get("city")] if p)
+                or "Egypt"
+            )
+            details = [f"{cuisine}", f"Location: {location}"]
+            rating = _optional_rating(rest.get("rating"))
+            if rating is not None:
+                details.append(f"Rating: {rating:.1f}/5")
+            desc = (rest.get("description") or "").strip()
+            if desc:
+                snippet = desc[:120].rstrip()
+                details.append(f"Notes: {snippet}")
+            lines.append(f"- {name}: {', '.join(details)}")
 
         return "\n".join(lines) + "\n"
 
@@ -59,25 +68,23 @@ class SingleModelRecommender:
         """Build deterministic explanation grounded in the top TF-IDF candidate."""
         top = candidates[0]
         name = top.get("name", "Top Match")
-        cuisine = top.get("cuisine") or "Egyptian"
+        cuisine = top.get("cuisine") or "Restaurant"
         location = (
             top.get("location")
             or ", ".join(p for p in [top.get("area"), top.get("city")] if p)
             or "Egypt"
         )
-        rating = f"{_safe_rating(top.get('rating')):.1f}"
+        rating = _optional_rating(top.get("rating"))
+        rating_clause = f", rated {rating:.1f}/5" if rating is not None else ""
 
         alt_names = [
             str(r.get("name")) for r in candidates[1:4] if r.get("name") and r.get("name") != name
         ]
-        if alt_names:
-            alt_text = f" Strong alternatives include {', '.join(alt_names)}."
-        else:
-            alt_text = ""
+        alt_text = f" Strong alternatives include {', '.join(alt_names)}." if alt_names else ""
 
         return (
-            f"Top ranked match for '{query}': {name} ({cuisine} in {location}, "
-            f"rated {rating}/5 based on TF-IDF relevance and rating).{alt_text}"
+            f"Top ranked match for '{query}': {name} ({cuisine} in {location}"
+            f"{rating_clause}, selected via TF-IDF relevance).{alt_text}"
         )
 
     def recommend(self, query: str) -> dict:
@@ -125,8 +132,13 @@ class SingleModelRecommender:
 
         # Guard against hallucinating when a city filter leaves zero candidates.
         if not candidates:
-            target_city = _detect_city(query, self.ranker.city_aliases)
-            covered = ", ".join(self.ranker.supported_cities())
+            target_city = _detect_city(
+                query,
+                self.ranker.city_aliases,
+                extra_cities=self.ranker.city_names,
+            )
+            top_cities = list(self.ranker.city_counts().keys())[:10]
+            covered = ", ".join(top_cities)
             city_phrase = f" in {target_city.title()}" if target_city else ""
             return {
                 "query": query,
@@ -135,7 +147,7 @@ class SingleModelRecommender:
                 "groq_recommendation": None,
                 "final_recommendation": (
                     f"No restaurants found matching your request{city_phrase}. "
-                    f"Currently covered cities: {covered}."
+                    f"Major covered cities include: {covered}."
                 ),
                 "confidence": "low",
                 "explanation_source": "none",
@@ -146,11 +158,13 @@ class SingleModelRecommender:
         system_prompt = (
             "You are Savory Scout, an expert Egyptian restaurant recommender.\n"
             "Review the provided Candidates and recommend the single best restaurant matching the "
-            "user's query, considering location, cuisine, and rating.\n"
+            "user's query, considering location, cuisine, and available details.\n"
+            "Only cite ratings or details explicitly present in the Candidates; never invent "
+            "ratings, review counts, or prices.\n"
             'Note: "Downtown" / "Wust El Balad" means Downtown Cairo.\n'
             "Respond ONLY with the exact format:\n"
             "Recommended Restaurant: [Name]\n"
-            "[2-3 sentence enthusiastic explanation]"
+            "[2-3 sentence grounded explanation]"
         )
         messages = [
             {"role": "system", "content": system_prompt},
