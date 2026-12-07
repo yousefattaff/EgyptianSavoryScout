@@ -1,40 +1,38 @@
-"""
-src/ensemble.py - Single fine-tuned model recommender for Savory Scout
+"""src/ensemble.py - Recommender pipeline for Savory Scout.
 
-Simple pipeline:
-Query → Fine-tuned Local Model → Complete Recommendation Response
+Pipeline:
+Query -> City-Aware TF-IDF Ranker -> Fine-tuned Local Model (or Deterministic Fallback)
 """
+
+from __future__ import annotations
+
 import json
-from pathlib import Path
-from loguru import logger
-import sys
+import re
 
-sys.path.append(str(Path(__file__).parent.parent))
+from loguru import logger
+
 from config import cfg
-from src.llm import chat_local
-from src.ml_ranker import MLRanker
+from src.llm import LocalModelUnavailableError, chat_local
+from src.ml_ranker import MLRanker, _detect_city, _safe_rating
 
 
 class SingleModelRecommender:
-    """
-    Simplified recommender using only the fine-tuned local model.
-    The model handles all reasoning, recommendation generation, and response formatting.
-    """
+    """Recommender combining TF-IDF ranking with an optional fine-tuned local LLM explainer."""
 
-    def __init__(self):
-        self.restaurants = self.load_restaurants()
-        self.ranker = MLRanker()
+    def __init__(self, ranker: MLRanker | None = None) -> None:
+        self.ranker = ranker or MLRanker()
+        self.restaurants = self.ranker.restaurants
         logger.info(f"Initialized recommender with {len(self.restaurants)} restaurants")
 
     def load_restaurants(self) -> list[dict]:
-        """Load restaurant data from JSON"""
+        """Load restaurant data from JSON with UTF-8 encoding."""
         restaurants_file = cfg.paths.restaurants_data
         if not restaurants_file.exists():
             logger.warning(f"Restaurant data not found at {restaurants_file}")
             return []
 
         try:
-            data = json.loads(restaurants_file.read_text())
+            data = json.loads(restaurants_file.read_text(encoding="utf-8"))
             restaurants = data if isinstance(data, list) else data.get("restaurants", [])
             logger.info(f"Loaded {len(restaurants)} restaurants")
             return restaurants
@@ -43,30 +41,47 @@ class SingleModelRecommender:
             return []
 
     def format_restaurants_context(self, restaurants: list[dict], limit: int = 5) -> str:
-        """Format restaurant data for model context - explicitly include ratings, location, and cuisine."""
+        """Format candidate restaurant rows for local LLM prompt context."""
         if not restaurants:
             return "No restaurants available."
 
-        context = "Candidate Restaurants to Choose From:\n"
-        for i, rest in enumerate(restaurants[:limit]):
-            rating = rest.get('rating', 'N/A')
-            cuisine = rest.get('cuisine', 'N/A')
-            location = rest.get('location', 'N/A')
-            name = rest.get('name', 'Unknown')
-            context += f"- {name}: {cuisine} cuisine, Location: {location}, Rating: {rating}/5\n"
+        lines = ["Candidate Restaurants to Choose From:"]
+        for rest in restaurants[:limit]:
+            rating = rest.get("rating", "N/A")
+            cuisine = rest.get("cuisine", "N/A")
+            location = rest.get("location", "N/A")
+            name = rest.get("name", "Unknown")
+            lines.append(f"- {name}: {cuisine} cuisine, Location: {location}, Rating: {rating}/5")
 
-        return context
+        return "\n".join(lines) + "\n"
+
+    def _build_ranker_fallback(self, query: str, candidates: list[dict]) -> str:
+        """Build deterministic explanation grounded in the top TF-IDF candidate."""
+        top = candidates[0]
+        name = top.get("name", "Top Match")
+        cuisine = top.get("cuisine") or "Egyptian"
+        location = (
+            top.get("location")
+            or ", ".join(p for p in [top.get("area"), top.get("city")] if p)
+            or "Egypt"
+        )
+        rating = f"{_safe_rating(top.get('rating')):.1f}"
+
+        alt_names = [
+            str(r.get("name")) for r in candidates[1:4] if r.get("name") and r.get("name") != name
+        ]
+        if alt_names:
+            alt_text = f" Strong alternatives include {', '.join(alt_names)}."
+        else:
+            alt_text = ""
+
+        return (
+            f"Top ranked match for '{query}': {name} ({cuisine} in {location}, "
+            f"rated {rating}/5 based on TF-IDF relevance and rating).{alt_text}"
+        )
 
     def recommend(self, query: str) -> dict:
-        """
-        Generate restaurant recommendation using fine-tuned local model.
-
-        Args:
-            query: User's restaurant preference query
-
-        Returns:
-            dict with recommendation response matching frontend contract
-        """
+        """Generate a grounded restaurant recommendation response matching the API contract."""
         if not query or not query.strip():
             return {
                 "query": query,
@@ -75,7 +90,8 @@ class SingleModelRecommender:
                 "groq_recommendation": None,
                 "final_recommendation": "Please enter a food preference or location.",
                 "confidence": "low",
-                "error": "Empty query"
+                "explanation_source": "none",
+                "error": "Empty query",
             }
 
         if not self.restaurants:
@@ -86,126 +102,169 @@ class SingleModelRecommender:
                 "groq_recommendation": None,
                 "final_recommendation": "No restaurant data available.",
                 "confidence": "low",
-                "error": "No restaurants in database"
+                "explanation_source": "none",
+                "error": "No restaurants in database",
             }
 
+        logger.info(f"Processing query: {query}")
+
+        raw_candidates = self.ranker.rank(query, self.restaurants)
+        candidates: list[dict] = []
+        seen: set[tuple[str, str]] = set()
+        limit = cfg.recommender.top_recommendations
+        for r in raw_candidates:
+            key = (
+                (r.get("name") or "").strip().lower(),
+                (r.get("location") or "").strip().lower(),
+            )
+            if key not in seen:
+                seen.add(key)
+                candidates.append(r)
+            if len(candidates) >= limit:
+                break
+
+        # Guard against hallucinating when a city filter leaves zero candidates.
+        if not candidates:
+            target_city = _detect_city(query, self.ranker.city_aliases)
+            covered = ", ".join(self.ranker.supported_cities())
+            city_phrase = f" in {target_city.title()}" if target_city else ""
+            return {
+                "query": query,
+                "ml_ranked": [],
+                "mistral_recommendation": None,
+                "groq_recommendation": None,
+                "final_recommendation": (
+                    f"No restaurants found matching your request{city_phrase}. "
+                    f"Currently covered cities: {covered}."
+                ),
+                "confidence": "low",
+                "explanation_source": "none",
+                "error": None,
+            }
+
+        restaurants_context = self.format_restaurants_context(candidates, limit=limit)
+        system_prompt = (
+            "You are Savory Scout, an expert Egyptian restaurant recommender.\n"
+            "Review the provided Candidates and recommend the single best restaurant matching the "
+            "user's query, considering location, cuisine, and rating.\n"
+            'Note: "Downtown" / "Wust El Balad" means Downtown Cairo.\n'
+            "Respond ONLY with the exact format:\n"
+            "Recommended Restaurant: [Name]\n"
+            "[2-3 sentence enthusiastic explanation]"
+        )
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": f"{restaurants_context}\n\nRecommend the best restaurant for: {query}",
+            },
+        ]
+
         try:
-            logger.info(f"Processing query: {query}")
-
-            # Rank candidates using MLRanker (handles city filtering internally)
-            raw_candidates = self.ranker.rank(query, self.restaurants)
-            
-            # Deduplicate candidates by name+location combo
-            candidates = []
-            seen = set()
-            for r in raw_candidates:
-                key = (r.get("name", ""), r.get("location", ""))
-                if key not in seen:
-                    seen.add(key)
-                    candidates.append(r)
-                if len(candidates) >= 5:
-                    break
-
-            # Format restaurant context for the model
-            restaurants_context = self.format_restaurants_context(candidates)
-
-            # Create system prompt
-            system_prompt = """You are Savory Scout, an expert Egyptian restaurant recommender.
-Review the provided Candidates and recommend the single best restaurant matching the user's query, considering location, cuisine, and rating.
-Note: "Downtown" / "Wust El Balad" means Downtown Cairo.
-Respond ONLY with the exact format:
-Recommended Restaurant: [Name]
-[2-3 sentence enthusiastic explanation]"""
-
-            # Create messages for the model
-            messages = [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": f"{restaurants_context}\n\nRecommend the best restaurant for: {query}"}
-            ]
-
-            # Get recommendation from model
             logger.info("Calling fine-tuned model for recommendation")
-            recommendation = chat_local(messages, temperature=0.7, max_tokens=200)
+            recommendation = chat_local(
+                messages,
+                temperature=cfg.recommender.temperature,
+                max_tokens=200,
+            )
 
-            # Extract top restaurant from the candidates
             top_restaurant = self._find_mentioned_restaurant(recommendation, candidates)
 
-            # Populate alternates for the frontend
-            ml_ranked = []
-            if top_restaurant:
-                ml_ranked.append(top_restaurant)
-                for r in candidates:
-                    if r.get("name") != top_restaurant.get("name"):
-                        ml_ranked.append(r)
+            if top_restaurant is not None:
+                top_key = (
+                    (top_restaurant.get("name") or "").strip().lower(),
+                    (top_restaurant.get("location") or "").strip().lower(),
+                )
+                ml_ranked = [top_restaurant] + [
+                    r
+                    for r in candidates
+                    if (
+                        (r.get("name") or "").strip().lower(),
+                        (r.get("location") or "").strip().lower(),
+                    )
+                    != top_key
+                ]
             else:
-                ml_ranked = candidates
+                ml_ranked = list(candidates)
 
-            # Clean up recommendation text (remove the prefix)
             final_text = recommendation
             if recommendation.startswith("Recommended Restaurant:"):
-                parts = recommendation.split('\n', 1)
+                parts = recommendation.split("\n", 1)
                 if len(parts) > 1:
                     final_text = parts[1].strip()
 
-            # Build response matching frontend contract
             response = {
                 "query": query,
                 "ml_ranked": ml_ranked,
                 "mistral_recommendation": None,
                 "groq_recommendation": None,
                 "final_recommendation": final_text,
-                "confidence": "high" if top_restaurant else "medium",
-                "error": None
+                "confidence": "high" if top_restaurant is not None else "medium",
+                "explanation_source": "local_llm",
+                "error": None,
             }
-
             logger.info(f"Recommendation generated with confidence: {response['confidence']}")
             return response
 
-        except Exception as e:
-            logger.error(f"Recommendation error: {e}")
+        except LocalModelUnavailableError as e:
+            logger.info(f"Local LLM unavailable ({e}); using ranker fallback explanation")
             return {
                 "query": query,
-                "ml_ranked": [],
+                "ml_ranked": list(candidates),
                 "mistral_recommendation": None,
                 "groq_recommendation": None,
-                "final_recommendation": "Unable to generate recommendation. Please try again.",
+                "final_recommendation": self._build_ranker_fallback(query, candidates),
+                "confidence": "medium",
+                "explanation_source": "ranker_fallback",
+                "error": None,
+            }
+        except Exception as e:
+            logger.error(f"Recommendation generation error: {e}")
+            return {
+                "query": query,
+                "ml_ranked": list(candidates),
+                "mistral_recommendation": None,
+                "groq_recommendation": None,
+                "final_recommendation": self._build_ranker_fallback(query, candidates),
                 "confidence": "low",
-                "error": str(e)
+                "explanation_source": "ranker_fallback",
+                "error": str(e),
             }
 
-    def _find_mentioned_restaurant(self, recommendation: str, candidates: list[dict]) -> dict | None:
-        """
-        Try to find which restaurant was mentioned in the recommendation from the candidates.
-        Returns the restaurant dict if found, None otherwise.
-        """
+    def _find_mentioned_restaurant(
+        self,
+        recommendation: str,
+        candidates: list[dict],
+    ) -> dict | None:
+        """Identify which candidate restaurant the LLM named, or return None if ungrounded."""
         if not recommendation or not candidates:
             return None
 
-        # 1. Try to parse exact name from our requested format
+        sorted_candidates = sorted(
+            candidates,
+            key=lambda x: len((x.get("name") or "").strip()),
+            reverse=True,
+        )
+
         if recommendation.startswith("Recommended Restaurant:"):
-            name_line = recommendation.split("\n")[0]
+            name_line = recommendation.split("\n", 1)[0]
             name = name_line.replace("Recommended Restaurant:", "").strip().lower()
-            for r in candidates:
-                if r.get("name", "").lower() == name:
+            for r in sorted_candidates:
+                cand_name = (r.get("name") or "").strip().lower()
+                if cand_name and cand_name == name:
                     return r
-            # If not exact match, fall back to substring match within candidates
-            for r in candidates:
-                if r.get("name", "").lower() in name:
+            for r in sorted_candidates:
+                cand_name = (r.get("name") or "").strip().lower()
+                if cand_name and re.search(rf"\b{re.escape(cand_name)}\b", name):
                     return r
 
-        # 2. Fallback: Search for candidate names in the full recommendation text
         recommendation_lower = recommendation.lower()
-        
-        # Sort candidates by name length descending so we match "Koshary Abou Tarek" before "Koshary"
-        sorted_candidates = sorted(candidates, key=lambda x: len(x.get("name", "")), reverse=True)
-        
         for rest in sorted_candidates:
-            rest_name = rest.get("name", "").lower()
-            if rest_name and rest_name in recommendation_lower:
+            rest_name = (rest.get("name") or "").strip().lower()
+            if rest_name and re.search(rf"\b{re.escape(rest_name)}\b", recommendation_lower):
                 return rest
 
-        # If no match found among candidates, fallback to the top-ranked candidate
-        return candidates[0]
+        return None
 
 
 # Keep backwards compatibility with old ensemble name

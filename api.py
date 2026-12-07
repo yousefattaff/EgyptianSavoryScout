@@ -1,45 +1,40 @@
-"""
-FastAPI wrapper for Savory Scout single-model recommender
-Serves the React frontend with restaurant recommendations from fine-tuned local model
-"""
+"""FastAPI wrapper for Savory Scout restaurant recommender."""
+
+from __future__ import annotations
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
 from loguru import logger
-import sys
-from pathlib import Path
-
-sys.path.append(str(Path(__file__).parent))
+from pydantic import BaseModel
 
 from config import cfg
 from src.ensemble import SingleModelRecommender
-from src.llm import reset_model
+from src.llm import is_local_model_configured, reset_model
 
 # Reset model cache on startup
 reset_model()
 
-# Initialize FastAPI app
 app = FastAPI(
     title="Savory Scout API",
-    description="Fine-tuned local model restaurant recommendation engine",
-    version="2.0.0"
+    description="City-aware Egyptian restaurant ranker with optional fine-tuned local explainer",
+    version="2.0.0",
 )
 
-# Enable CORS for frontend
+cors_origins = cfg.server.cors_origins
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=cors_origins,
+    allow_credentials="*" not in cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Initialize recommender
 recommender = SingleModelRecommender()
 
-# Request/Response models
+
 class RecommendRequest(BaseModel):
     query: str
+
 
 class Restaurant(BaseModel):
     name: str
@@ -55,6 +50,7 @@ class Restaurant(BaseModel):
     longitude: float | None = None
     latitude: float | None = None
 
+
 class RecommendResponse(BaseModel):
     query: str
     ml_ranked: list[Restaurant]
@@ -62,24 +58,34 @@ class RecommendResponse(BaseModel):
     groq_recommendation: str | None
     final_recommendation: str
     confidence: str  # "high" | "medium" | "low"
+    explanation_source: str = "local_llm"  # "local_llm" | "ranker_fallback" | "none"
     error: str | None = None
 
+
 @app.get("/health")
-async def health_check():
-    """Health check endpoint"""
-    return {"status": "ok", "service": "Savory Scout API"}
+async def health_check() -> dict[str, object]:
+    """Health check endpoint with dataset and optional local model status."""
+    return {
+        "status": "ok",
+        "service": "Savory Scout API",
+        "restaurants_loaded": len(recommender.restaurants),
+        "supported_cities": recommender.ranker.supported_cities(),
+        "local_model_configured": is_local_model_configured(),
+    }
+
+
+@app.get("/cities")
+async def list_cities() -> dict[str, object]:
+    """Return covered Egyptian cities and restaurant counts."""
+    return {
+        "cities": recommender.ranker.city_counts(),
+        "total_restaurants": len(recommender.restaurants),
+    }
+
 
 @app.post("/recommend")
-async def recommend(request: RecommendRequest) -> RecommendResponse:
-    """
-    Get restaurant recommendation using fine-tuned local model
-
-    Args:
-        request: RecommendRequest with query string
-
-    Returns:
-        RecommendResponse with recommendation from local model
-    """
+def recommend(request: RecommendRequest) -> RecommendResponse:
+    """Get ranked restaurant recommendations and an explanation (sync for threadpool)."""
     try:
         if not request.query or not request.query.strip():
             return RecommendResponse(
@@ -89,30 +95,31 @@ async def recommend(request: RecommendRequest) -> RecommendResponse:
                 groq_recommendation=None,
                 final_recommendation="Please enter a food preference or location.",
                 confidence="low",
-                error="Empty query"
+                explanation_source="none",
+                error="Empty query",
             )
 
         logger.info(f"Processing recommendation request: {request.query}")
-
-        # Get recommendation from single model
         result = recommender.recommend(request.query)
 
-        # Transform ml_ranked to Restaurant objects
         ml_ranked_restaurants = [
             Restaurant(
+                id=r.get("id"),
                 name=r.get("name", ""),
                 rating=r.get("rating"),
                 cuisine=r.get("cuisine"),
+                category=r.get("category"),
+                city=r.get("city"),
+                area=r.get("area"),
                 location=r.get("location"),
                 description=r.get("description"),
                 relevance_score=r.get("relevance_score"),
-                city=r.get("city"),
-                area=r.get("area"),
+                longitude=r.get("longitude"),
+                latitude=r.get("latitude"),
             )
             for r in result.get("ml_ranked", [])
         ]
 
-        # Build response
         response = RecommendResponse(
             query=request.query,
             ml_ranked=ml_ranked_restaurants,
@@ -120,10 +127,12 @@ async def recommend(request: RecommendRequest) -> RecommendResponse:
             groq_recommendation=result.get("groq_recommendation"),
             final_recommendation=result.get("final_recommendation", ""),
             confidence=result.get("confidence", "medium"),
-            error=result.get("error")
+            explanation_source=result.get("explanation_source", "local_llm"),
+            error=result.get("error"),
         )
-
-        logger.info(f"Recommendation sent: {response.confidence} confidence")
+        logger.info(
+            f"Recommendation sent: {response.confidence} confidence ({response.explanation_source})"
+        )
         return response
 
     except Exception as e:
@@ -135,21 +144,26 @@ async def recommend(request: RecommendRequest) -> RecommendResponse:
             groq_recommendation=None,
             final_recommendation="Unable to generate recommendation. Please try again.",
             confidence="low",
-            error=str(e)
+            explanation_source="none",
+            error=str(e),
         )
 
+
 @app.get("/")
-async def root():
-    """Root endpoint"""
+async def root() -> dict[str, object]:
+    """Root endpoint returning API metadata."""
     return {
         "service": "Savory Scout API",
         "version": "2.0.0",
         "endpoints": {
             "health": "/health",
-            "recommend": "POST /recommend"
-        }
+            "cities": "/cities",
+            "recommend": "POST /recommend",
+        },
     }
+
 
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run(app, host="0.0.0.0", port=8000)
