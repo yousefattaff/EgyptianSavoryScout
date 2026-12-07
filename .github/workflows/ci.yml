@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main, portfolio-polish]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python 3.12 and dev dependencies
+        run: |
+          uv python install 3.12
+          uv sync --python 3.12 --group dev
+
+      - name: Lint and format check
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+
+      - name: Run pytest suite
+        run: uv run pytest -q
+
+      - name: Run ranker evaluation benchmark
+        run: uv run python scripts/evaluate_ranker.py
