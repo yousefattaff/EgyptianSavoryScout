@@ -56,6 +56,7 @@ dataset = load_dataset(
     data_files={"train": "data/sft/sft_train.jsonl", "validation": "data/sft/sft_val.jsonl"},
 )
 
+
 def format_chat(batch):
     return {
         "text": [
@@ -63,6 +64,7 @@ def format_chat(batch):
             for msgs in batch["messages"]
         ]
     }
+
 
 dataset = dataset.map(format_chat, batched=True)
 
