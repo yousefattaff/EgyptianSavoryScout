@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { Search, Sparkles, Star, MapPin, ArrowRight, MessageCircle, Brain, Cpu, Loader2 } from "lucide-react";
+import { Search, Star, MapPin, ArrowRight, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { recommend } from "@/lib/api";
-import type { ChatTurn, RecommendResponse, Restaurant } from "@/lib/types";
+import type { RecommendResponse, Restaurant } from "@/lib/types";
 import heroFood from "@/assets/hero-food.jpg";
 
 export function AklMasr() {
@@ -12,8 +12,6 @@ export function AklMasr() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<RecommendResponse | null>(null);
   const [showMore, setShowMore] = useState(false);
-  const [showRaw, setShowRaw] = useState(false);
-  const [chat, setChat] = useState<ChatTurn[]>([]);
 
   const top = result?.ml_ranked?.[0];
   const alternates = result?.ml_ranked?.slice(1, 4) ?? [];
@@ -24,17 +22,14 @@ export function AklMasr() {
     setLoading(true);
     setError(null);
     setShowMore(false);
-    setChat((c) => [...c, { role: "you", text: q }]);
     setQuery("");
     try {
       const res = await recommend(q);
       if (res.error) throw new Error(res.error);
       setResult(res);
-      setChat((c) => [...c, { role: "scout", text: res.final_recommendation }]);
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Something went wrong.";
       setError(msg);
-      setChat((c) => [...c, { role: "scout", text: `Sorry — ${msg}` }]);
     } finally {
       setLoading(false);
     }
@@ -158,9 +153,14 @@ export function AklMasr() {
             result={result}
             onMore={() => setShowMore((v) => !v)}
             showingMore={showMore}
-            onToggleRaw={() => setShowRaw((v) => !v)}
-            showingRaw={showRaw}
           />
+        )}
+
+        {result && !top && (
+          <div className="rounded-2xl border border-border bg-card p-6 text-center space-y-2" style={{ boxShadow: "var(--shadow-soft)" }}>
+            <Badge variant="secondary" className="capitalize">confidence: {result.confidence}</Badge>
+            <p className="text-base text-foreground leading-relaxed">{result.final_recommendation}</p>
+          </div>
         )}
 
         {showMore && alternates.length > 0 && (
@@ -189,14 +189,12 @@ export function AklMasr() {
 }
 
 function TopRecommendation({
-  r, result, onMore, showingMore, onToggleRaw, showingRaw,
+  r, result, onMore, showingMore,
 }: {
   r: Restaurant;
   result: RecommendResponse;
   onMore: () => void;
   showingMore: boolean;
-  onToggleRaw: () => void;
-  showingRaw: boolean;
 }) {
   const rating = typeof r.rating === "string" ? parseFloat(r.rating) : r.rating;
   return (
@@ -207,6 +205,9 @@ function TopRecommendation({
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 mb-2 flex-wrap">
             <Badge variant="secondary" className="capitalize">confidence: {result.confidence}</Badge>
+            {result.explanation_source === "ranker_fallback" && (
+              <Badge variant="outline">TF-IDF Ranker</Badge>
+            )}
             {rating != null && !Number.isNaN(rating) && <Stars rating={rating} />}
             {r.relevance_score != null && (
               <span className="text-xs text-muted-foreground">relevance {(r.relevance_score * 100).toFixed(0)}%</span>
@@ -274,17 +275,6 @@ function Info({ icon, label, value }: { icon: React.ReactNode; label: string; va
         <span>{icon}</span>{label}
       </p>
       <p className="font-semibold text-sm">{value}</p>
-    </div>
-  );
-}
-
-function ModelCard({ icon, label, text }: { icon: React.ReactNode; label: string; text: string }) {
-  return (
-    <div className="rounded-xl border border-border bg-background/40 p-4">
-      <p className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider font-semibold text-accent mb-1">
-        {icon} {label}
-      </p>
-      <p className="text-sm leading-relaxed text-foreground/90">{text}</p>
     </div>
   );
 }

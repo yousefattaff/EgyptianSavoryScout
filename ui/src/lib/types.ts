@@ -19,6 +19,7 @@ export type Restaurant = {
 };
 
 export type Confidence = "high" | "medium" | "low";
+export type ExplanationSource = "local_llm" | "ranker_fallback" | "none";
 
 export type RecommendResponse = {
   query: string;
@@ -27,6 +28,7 @@ export type RecommendResponse = {
   groq_recommendation: string | null;
   final_recommendation: string;
   confidence: Confidence;
+  explanation_source?: ExplanationSource;
   error?: string;
 };
 

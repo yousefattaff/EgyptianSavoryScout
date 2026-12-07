@@ -1,20 +1,6 @@
-// ===========================================================================
-// Backend wiring point for the Python "edf" (Egyptian Food Finder) project.
-//
-// CLAUDE: To connect the real backend, do ONE of the following:
-//
-//   Option A — call a hosted FastAPI/Flask wrapper around MultiModalEnsemble:
-//     1. Set VITE_API_URL in .env (e.g. https://your-api.example.com)
-//     2. Expose POST {VITE_API_URL}/recommend  body: { query: string }
-//        returning the RecommendResponse shape in src/lib/types.ts.
-//     3. Nothing else in this UI needs to change.
-//
-//   Option B — keep ensemble.recommend() local and proxy through a route:
-//     Implement /api/recommend that calls Python and returns the same JSON.
-//
-// While the backend is offline, recommend() returns a small mock so the UI
-// remains usable. Remove MOCK_FALLBACK once the API is reachable.
-// ===========================================================================
+// Backend API client for Savory Scout.
+// Set VITE_API_URL (e.g. http://localhost:8000) to query the FastAPI service;
+// when unset, recommend() falls back to sample in-browser mock data so the UI stays previewable.
 
 import type { RecommendResponse, Restaurant } from "./types";
 
