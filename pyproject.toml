@@ -1,33 +1,40 @@
 [project]
 name = "savory-scout"
-version = "0.1.0"
-description = "Egyptian restaurant recommender: ML ranker + fine-tuned Phi-3 + Groq"
+version = "1.0.0"
+description = "Egyptian restaurant recommender: city-aware TF-IDF ranker + optional fine-tuned local Transformers explainer with FastAPI and React UI"
 requires-python = ">=3.10"
 dependencies = [
-    # API
-    "fastapi>=0.111.0",
-    "uvicorn[standard]>=0.29.0",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
     "pydantic>=2.6.0",
     "python-dotenv>=1.0.0",
     "loguru>=0.7.0",
-    # Local model inference
-    "transformers>=4.40.0",
-    "torch>=2.0.0",
-    "accelerate>=0.30.0",
-    "safetensors>=0.4.0",
-    # ML ranker
     "scikit-learn>=1.4.0",
     "numpy>=1.26.0",
 ]
 
 [project.optional-dependencies]
-dev = [
-    "pytest>=8.0.0",
-    "httpx>=0.27.0",
+local-llm = [
+    "transformers>=4.40.0",
+    "torch>=2.0.0",
+    "accelerate>=0.30.0",
+    "safetensors>=0.4.0",
 ]
 finetune = [
     "datasets>=2.14.0",
     "tqdm>=4.66.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "httpx>=0.27.0",
+    "ruff>=0.11.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "httpx>=0.27.0",
+    "ruff>=0.11.0",
 ]
 
 [build-system]
@@ -37,5 +44,14 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src"]
 
-[tool.uv]
-dev-dependencies = ["pytest>=8.0.0", "httpx>=0.27.0"]
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
